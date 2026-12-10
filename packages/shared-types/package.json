@@ -1,0 +1,10 @@
+{
+  "name": "@teryaq/shared-types",
+  "version": "0.1.0",
+  "private": true,
+  "description": "TypeScript types for the Teryaq Market /api/v1 contract, shared by every app.",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  }
+}

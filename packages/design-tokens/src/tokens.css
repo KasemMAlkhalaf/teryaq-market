@@ -1,0 +1,17 @@
+/* Teryaq Market brand tokens (spec §7). Mirror of src/index.ts. */
+:root {
+  --color-primary: #087f5b;
+  --color-primary-dark: #064e3b;
+  --color-accent: #10b981;
+  --color-background: #f8fafc;
+  --color-surface: #ffffff;
+  --color-text: #111827;
+  --color-text-muted: #6b7280;
+  --color-border: #e5e7eb;
+  --color-danger: #dc2626;
+  --color-warning: #d97706;
+
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+}

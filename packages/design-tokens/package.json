@@ -1,0 +1,11 @@
+{
+  "name": "@teryaq/design-tokens",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Teryaq Market brand tokens: colours, radii, fonts. CSS variables for the web, a TS object for React Native.",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./tokens.css": "./src/tokens.css"
+  }
+}

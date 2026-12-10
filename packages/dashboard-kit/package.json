@@ -1,0 +1,32 @@
+{
+  "name": "@teryaq/dashboard-kit",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Shared pieces of the seller and admin dashboards: cookie session + API proxy (server), and the RTL UI kit (client).",
+  "type": "module",
+  "exports": {
+    "./server": "./src/server.ts",
+    "./ui": "./src/ui.tsx",
+    "./chart": "./src/chart.tsx",
+    "./shell": "./src/shell.tsx",
+    "./format": "./src/format.ts"
+  },
+  "scripts": {
+    "test": "node --test --experimental-strip-types src/*.test.ts",
+    "typecheck": "tsc --noEmit -p ."
+  },
+  "dependencies": {
+    "@teryaq/api-client": "*",
+    "@teryaq/shared-types": "*"
+  },
+  "peerDependencies": {
+    "@tanstack/react-query": "5.105.0",
+    "next": "16.4.6",
+    "react": "19.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "24.10.1",
+    "@types/react": "19.3.0",
+    "typescript": "5.9.3"
+  }
+}

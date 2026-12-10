@@ -1,0 +1,111 @@
+# Local development stack for Teryaq Market.
+# Ports are bound to 127.0.0.1 only and chosen not to clash with the
+# Teryaq Maps API (8000 / 5433) or other local Redis instances (6379).
+name: teryaq-market
+
+x-backend: &backend
+  build:
+    # The image copies nothing from the repo (code is bind-mounted), so the
+    # context is just this folder: sending the whole repo would be slow.
+    context: infrastructure/docker/php
+  image: teryaq-market-php:dev
+  working_dir: /app
+  volumes:
+    - ./backend:/app
+    # vendor lives in a named volume: much faster than the Windows bind mount.
+    - vendor:/app/vendor
+  # No env_file: Laravel reads backend/.env itself. Exporting it as real
+  # environment variables would override the test settings in phpunit.xml.
+  depends_on:
+    db:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+
+services:
+  api:
+    <<: *backend
+    # Several PHP workers: the apps send requests in parallel, and checkout
+    # concurrency can be exercised for real against the dev server.
+    environment:
+      PHP_CLI_SERVER_WORKERS: "4"
+    ports:
+      - "127.0.0.1:8100:8000"
+
+  queue:
+    <<: *backend
+    command: ["php", "artisan", "queue:work", "--tries=3", "--sleep=2"]
+    profiles: ["workers"]
+
+  db:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: teryaq_market
+      POSTGRES_USER: teryaq_market
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-market_dev_password}
+    ports:
+      - "127.0.0.1:5434:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./infrastructure/docker/postgres/init-test-db.sql:/docker-entrypoint-initdb.d/10-test-db.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U teryaq_market -d teryaq_market"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "127.0.0.1:6380:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  meilisearch:
+    image: getmeili/meilisearch:v1.12
+    environment:
+      MEILI_ENV: development
+      MEILI_MASTER_KEY: ${MEILI_MASTER_KEY:-market_dev_meili_key_change_me}
+      MEILI_NO_ANALYTICS: "true"
+    ports:
+      - "127.0.0.1:7700:7700"
+    volumes:
+      - meili:/meili_data
+
+  # S3-compatible storage (SeaweedFS) for product images and private seller
+  # documents. MinIO no longer publishes community images. Keys and the
+  # anonymous read access to the public bucket are in s3.json.
+  # Each bucket is its own collection and grows several volumes at once, so
+  # volumes are kept small (64 MB) and their number is sized from free disk
+  # (-volume.max=0). A fixed small max left the second bucket unwritable.
+  storage:
+    image: chrislusf/seaweedfs:3.80
+    command: ["server", "-dir=/data", "-s3", "-s3.port=8333", "-s3.config=/etc/seaweedfs/s3.json", "-volume.max=0", "-master.volumeSizeLimitMB=64"]
+    ports:
+      - "127.0.0.1:9000:8333"
+    volumes:
+      - storage:/data
+      - ./infrastructure/docker/seaweedfs/s3.json:/etc/seaweedfs/s3.json:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:9333/cluster/status >/dev/null && wget -qO- http://127.0.0.1:8333/status >/dev/null"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  # Creates the two buckets once: market-public, market-private.
+  storage-setup:
+    image: chrislusf/seaweedfs:3.80
+    depends_on:
+      storage:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "-c", "printf 's3.bucket.create -name market-public\ns3.bucket.create -name market-private\n' | weed shell -master=storage:9333 -filer=storage:8888"]
+    restart: "no"
+
+volumes:
+  vendor:
+  pgdata:
+  meili:
+  storage:

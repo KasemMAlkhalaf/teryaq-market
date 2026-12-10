@@ -1,0 +1,23 @@
+{
+  "name": "teryaq-market",
+  "private": true,
+  "description": "Teryaq Market (ترياق ماركت) — multi-vendor marketplace monorepo. The mobile app (apps/mobile) is Flutter and not part of this npm workspace.",
+  "engines": {
+    "node": ">=22"
+  },
+  "workspaces": [
+    "apps/storefront",
+    "apps/seller-dashboard",
+    "apps/admin-dashboard",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev:storefront": "npm run dev -w @teryaq/storefront",
+    "dev:seller": "npm run dev -w @teryaq/seller-dashboard",
+    "dev:admin": "npm run dev -w @teryaq/admin-dashboard",
+    "build": "npm run build --workspaces --if-present",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "lint": "npm run lint --workspaces --if-present",
+    "test": "npm run test --workspaces --if-present"
+  }
+}

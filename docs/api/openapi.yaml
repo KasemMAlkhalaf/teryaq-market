@@ -1,0 +1,1423 @@
+openapi: 3.1.0
+info:
+  title: Teryaq Market API
+  version: 1.0.0-phase5
+  description: |
+    REST API of Teryaq Market (ترياق ماركت). All endpoints live under `/api/v1`.
+
+    * Success: `{"data": ..., "meta": {...}}`
+    * Error: `{"error": {"code": "...", "message": "...", "details": {...}}}` — `code` is
+      stable and machine-readable; `message` is Arabic and safe to show users.
+    * Auth: `Authorization: Bearer <token>` (Laravel Sanctum). Tokens expire
+      (default 30 days) and can be revoked per device or all at once.
+    * Money: integers in minor units plus an ISO 4217 currency (SYP has 2 minor units).
+    * Phones: Syrian mobiles; any common format is accepted and returned as E.164.
+
+    Phase 1: health, authentication and RBAC. Phase 2: phone verification and
+    password recovery by SMS code (through an adapter), profile, staff user
+    management, seller onboarding with private documents, store management
+    with per-store staff roles, and an append-only audit log. Catalog, cart,
+    checkout and orders are added phase by phase. Phase 3: the catalog (categories,
+    brands, specs, products with variants and photos, review, store offers and
+    stock) and the public /catalog endpoints. Phase 4: home page, search
+    (Meilisearch, Arabic normalization), autocomplete, popular searches,
+    comparison, similar products, favorites and the cart. Phase 5: addresses,
+    checkout (idempotent, stock reserved under row locks), orders split per
+    store with a status state machine, cash on delivery, coupons.
+servers:
+  - url: http://127.0.0.1:8100/api/v1
+    description: Local Docker stack
+tags:
+  - name: Platform
+  - name: Auth
+  - name: Admin
+  - name: Sellers
+    description: Applying to sell
+  - name: Stores
+    description: The seller dashboard (per-store roles)
+  - name: Catalog
+    description: Public browsing (no sign-in)
+  - name: Orders
+    description: Checkout and orders
+  - name: Customer
+    description: Favorites and cart (signed in)
+  - name: Products
+    description: Sellers' products and offers
+paths:
+  /health:
+    get:
+      tags: [Platform]
+      summary: Health of the API and its dependencies
+      responses:
+        '200':
+          description: Everything is up
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/HealthResponse' }
+        '503':
+          description: At least one dependency is down (same body, status "degraded")
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/HealthResponse' }
+  /auth/register:
+    post:
+      tags: [Auth]
+      summary: Create a customer account
+      description: Rate limited (10/min per IP, 5/min per phone). New accounts get the `customer` role.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RegisterInput' }
+      responses:
+        '201':
+          description: Account created, signed in
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: '#/components/schemas/Session' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+        '429': { $ref: '#/components/responses/Error' }
+  /auth/login:
+    post:
+      tags: [Auth]
+      summary: Sign in with phone and password
+      description: Unknown number and wrong password give the same 401 answer.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/LoginInput' }
+      responses:
+        '200':
+          description: Signed in
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: '#/components/schemas/Session' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+        '429': { $ref: '#/components/responses/Error' }
+  /auth/me:
+    get:
+      tags: [Auth]
+      summary: The signed-in user
+      security: [{ bearer: [] }]
+      responses:
+        '200':
+          description: The user
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: '#/components/schemas/User' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+    patch:
+      tags: [Auth]
+      summary: Update the profile (name, email, locale)
+      description: The phone number can't be changed here.
+      security: [{ bearer: [] }]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string, minLength: 2, maxLength: 100 }
+                email: { type: [string, 'null'], format: email }
+                locale: { type: string, enum: [ar, en] }
+      responses:
+        '200': { $ref: '#/components/responses/UserOk' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /auth/logout:
+    post:
+      tags: [Auth]
+      summary: Revoke the token used for this request
+      security: [{ bearer: [] }]
+      responses:
+        '204': { description: Signed out on this device }
+        '401': { $ref: '#/components/responses/Error' }
+  /auth/logout-all:
+    post:
+      tags: [Auth]
+      summary: Revoke every token of the user (all devices)
+      security: [{ bearer: [] }]
+      responses:
+        '204': { description: Signed out everywhere }
+        '401': { $ref: '#/components/responses/Error' }
+  /admin/roles:
+    get:
+      tags: [Admin]
+      summary: Roles and their permissions
+      description: Requires the `users.view` permission (support, admin, super_admin).
+      security: [{ bearer: [] }]
+      responses:
+        '200':
+          description: Roles
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/Role' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+  /auth/phone/send-code:
+    post:
+      tags: [Auth]
+      summary: Send a 6-digit code by SMS to confirm the user's number
+      description: |
+        Codes expire after 10 minutes, are single use, and lock after 5 wrong
+        guesses. One code per minute and 5 per hour per number (429
+        `code_cooldown` with `details.retry_after`, or `code_limit`). SMS goes
+        through the configured adapter (`SMS_DRIVER`); no provider is assumed.
+      security: [{ bearer: [] }]
+      responses:
+        '200': { $ref: '#/components/responses/CodeSent' }
+        '409': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
+  /auth/phone/verify:
+    post:
+      tags: [Auth]
+      summary: Confirm the number with the code
+      security: [{ bearer: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CodeInput' }
+      responses:
+        '200': { $ref: '#/components/responses/UserOk' }
+        '422': { description: '`code_invalid` (wrong, expired or already used)', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '429': { description: '`code_locked` after 5 wrong guesses', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /auth/password/forgot:
+    post:
+      tags: [Auth]
+      summary: Start password recovery (code by SMS)
+      description: Always 202 with the same message, whether or not the number has an account.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [phone]
+              properties:
+                phone: { type: string }
+      responses:
+        '202': { $ref: '#/components/responses/CodeSent' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /auth/password/reset:
+    post:
+      tags: [Auth]
+      summary: Set a new password with the SMS code
+      description: Revokes every existing token, confirms the number, and returns a new session.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [phone, code, password]
+              properties:
+                phone: { type: string }
+                code: { type: string, pattern: '^[0-9]{6}$' }
+                password: { type: string, minLength: 8 }
+      responses:
+        '200':
+          description: New session
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: '#/components/schemas/Session' }
+        '422': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
+  /auth/password/change:
+    post:
+      tags: [Auth]
+      summary: Change the password; signs out every other device
+      security: [{ bearer: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [current_password, password]
+              properties:
+                current_password: { type: string }
+                password: { type: string, minLength: 8 }
+      responses:
+        '200': { description: Changed }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /admin/users:
+    get:
+      tags: [Admin]
+      summary: Users (permission users.view)
+      security: [{ bearer: [] }]
+      parameters:
+        - { name: search, in: query, schema: { type: string }, description: Name, email, or a phone in any format }
+        - { name: role, in: query, schema: { type: string } }
+        - { name: status, in: query, schema: { type: string, enum: [active, suspended] } }
+        - { $ref: '#/components/parameters/Page' }
+        - { $ref: '#/components/parameters/PerPage' }
+      responses:
+        '200': { description: 'A page of users (`meta`: page, per_page, total, last_page)' }
+        '403': { $ref: '#/components/responses/Error' }
+  /admin/users/{user}/suspend:
+    post:
+      tags: [Admin]
+      summary: Suspend an account and revoke its tokens (permission users.manage)
+      description: Staff can only act on people below them (support < admin < super_admin), never on themselves.
+      security: [{ bearer: [] }]
+      parameters: [{ name: user, in: path, required: true, schema: { type: integer } }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/ReasonInput' } } }
+      responses:
+        '200': { description: The user }
+        '403': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+  /admin/users/{user}/unsuspend:
+    post:
+      tags: [Admin]
+      summary: Lift a suspension (permission users.manage)
+      security: [{ bearer: [] }]
+      parameters: [{ name: user, in: path, required: true, schema: { type: integer } }]
+      responses:
+        '200': { description: The user }
+  /admin/users/{user}/roles:
+    post:
+      tags: [Admin]
+      summary: Grant support, admin or super_admin (permission users.manage)
+      description: customer and seller are automatic (sign-up, seller approval) and can't be granted by hand (`role_not_assignable`).
+      security: [{ bearer: [] }]
+      parameters: [{ name: user, in: path, required: true, schema: { type: integer } }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, required: [role], properties: { role: { type: string } } } } }
+      responses:
+        '200': { description: The user }
+        '403': { $ref: '#/components/responses/Error' }
+        '422': { $ref: '#/components/responses/Error' }
+  /admin/users/{user}/roles/{role}:
+    delete:
+      tags: [Admin]
+      summary: Revoke a granted role (permission users.manage)
+      security: [{ bearer: [] }]
+      parameters:
+        - { name: user, in: path, required: true, schema: { type: integer } }
+        - { name: role, in: path, required: true, schema: { type: string } }
+      responses:
+        '200': { description: The user }
+  /admin/audit-logs:
+    get:
+      tags: [Admin]
+      summary: The append-only audit log, newest first (permission audit.view)
+      security: [{ bearer: [] }]
+      parameters:
+        - { name: action, in: query, schema: { type: string }, description: 'Exact action, or a prefix ending in a dot (`seller.`)' }
+        - { name: actor_id, in: query, schema: { type: integer } }
+        - { name: subject_type, in: query, schema: { type: string, examples: [seller, store, user, seller_document] } }
+        - { name: subject_id, in: query, schema: { type: integer } }
+        - { name: from, in: query, schema: { type: string, format: date-time } }
+        - { name: to, in: query, schema: { type: string, format: date-time } }
+        - { $ref: '#/components/parameters/Page' }
+        - { $ref: '#/components/parameters/PerPage' }
+      responses:
+        '200':
+          description: A page of entries
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { type: array, items: { $ref: '#/components/schemas/AuditLogEntry' } }
+                  meta: { $ref: '#/components/schemas/PageMeta' }
+  /seller/application:
+    get:
+      tags: [Sellers]
+      summary: The signed-in user's application to sell, or null
+      security: [{ bearer: [] }]
+      responses:
+        '200':
+          description: The application with its documents
+          content: { application/json: { schema: { type: object, properties: { data: { oneOf: [{ $ref: '#/components/schemas/Seller' }, { type: 'null' }] } } } } }
+    put:
+      tags: [Sellers]
+      summary: Apply, update a pending application, or resubmit after a rejection
+      description: Needs a confirmed phone number (403 `phone_not_verified`). Closed once approved (409 `application_closed`).
+      security: [{ bearer: [] }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/SellerApplicationInput' } } }
+      responses:
+        '201': { description: Application created (pending) }
+        '200': { description: Application updated / resubmitted }
+        '403': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /seller/application/documents:
+    post:
+      tags: [Sellers]
+      summary: Upload a verification document (private storage)
+      description: |
+        PDF, JPG or PNG up to 10 MB, checked by content (not by name). Stored on
+        the private bucket under a random name; the response never contains a
+        path or URL. At most 10 documents.
+      security: [{ bearer: [] }]
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [type, file]
+              properties:
+                type: { type: string, enum: [commercial_register, id_card, tax_certificate, other] }
+                file: { type: string, format: binary }
+      responses:
+        '201':
+          description: Document metadata
+          content: { application/json: { schema: { type: object, properties: { data: { $ref: '#/components/schemas/SellerDocument' } } } } }
+        '409': { $ref: '#/components/responses/Error' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /seller/application/documents/{document}:
+    delete:
+      tags: [Sellers]
+      summary: Remove one of your documents while the application is editable
+      security: [{ bearer: [] }]
+      parameters: [{ name: document, in: path, required: true, schema: { type: integer } }]
+      responses:
+        '204': { description: Removed (file deleted too) }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+  /seller/stores:
+    get:
+      tags: [Stores]
+      summary: Stores the user works in, with their role in each (permission seller.portal)
+      security: [{ bearer: [] }]
+      responses:
+        '200':
+          description: Stores
+          content: { application/json: { schema: { type: object, properties: { data: { type: array, items: { $ref: '#/components/schemas/Store' } } } } } }
+    post:
+      tags: [Stores]
+      summary: Open a store (approved sellers only)
+      description: Goes live at once, with the caller as owner and a main warehouse. Limited per seller (`store_limit`).
+      security: [{ bearer: [] }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/StoreInput' } } }
+      responses:
+        '201': { description: The store }
+        '403': { description: '`seller_not_approved`', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /seller/stores/{store}:
+    get:
+      tags: [Stores]
+      summary: A store you work in (404 for anyone else's)
+      security: [{ bearer: [] }]
+      parameters: [{ $ref: '#/components/parameters/Store' }]
+      responses:
+        '200': { description: The store }
+        '404': { $ref: '#/components/responses/Error' }
+    patch:
+      tags: [Stores]
+      summary: Edit store details (owner or manager)
+      security: [{ bearer: [] }]
+      parameters: [{ $ref: '#/components/parameters/Store' }]
+      requestBody:
+        content: { application/json: { schema: { $ref: '#/components/schemas/StoreInput' } } }
+      responses:
+        '200': { description: The store }
+        '403': { description: 'Not allowed in this store, or `store_suspended` / `seller_not_approved`', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '404': { $ref: '#/components/responses/Error' }
+  /seller/stores/{store}/status:
+    post:
+      tags: [Stores]
+      summary: Open or close the store (active / inactive)
+      description: A store suspended by Teryaq can only be reinstated by staff.
+      security: [{ bearer: [] }]
+      parameters: [{ $ref: '#/components/parameters/Store' }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, required: [status], properties: { status: { type: string, enum: [active, inactive] } } } } }
+      responses:
+        '200': { description: The store }
+        '409': { $ref: '#/components/responses/Error' }
+  /seller/stores/{store}/{kind}:
+    post:
+      tags: [Stores]
+      summary: Upload the logo or banner (public bucket; replaces the old one)
+      security: [{ bearer: [] }]
+      parameters:
+        - { $ref: '#/components/parameters/Store' }
+        - { name: kind, in: path, required: true, schema: { type: string, enum: [logo, banner] } }
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema: { type: object, required: [image], properties: { image: { type: string, format: binary, description: 'JPG, PNG or WEBP, up to 5 MB' } } }
+      responses:
+        '200': { description: The store, with logo_url / banner_url }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /seller/stores/{store}/members:
+    get:
+      tags: [Stores]
+      summary: The store's employees (any member may see them)
+      description: '`meta` lists the roles and the permissions that can be granted to staff.'
+      security: [{ bearer: [] }]
+      parameters: [{ $ref: '#/components/parameters/Store' }]
+      responses:
+        '200':
+          description: Members, owner first
+          content: { application/json: { schema: { type: object, properties: { data: { type: array, items: { $ref: '#/components/schemas/StoreMember' } } } } } }
+    post:
+      tags: [Stores]
+      summary: Add an employee by phone number
+      description: |
+        The person must already have an account. Only the owner adds managers;
+        owners and managers add staff. Staff get only the permissions listed.
+      security: [{ bearer: [] }]
+      parameters: [{ $ref: '#/components/parameters/Store' }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/StoreMemberInput' } } }
+      responses:
+        '201': { description: The member }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { description: '`user_not_found`', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '409': { description: '`already_member`', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /seller/stores/{store}/members/{user}:
+    patch:
+      tags: [Stores]
+      summary: Change an employee's role or permissions
+      security: [{ bearer: [] }]
+      parameters:
+        - { $ref: '#/components/parameters/Store' }
+        - { name: user, in: path, required: true, schema: { type: integer } }
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/StoreMemberInput' } } }
+      responses:
+        '200': { description: The member }
+        '403': { $ref: '#/components/responses/Error' }
+    delete:
+      tags: [Stores]
+      summary: Remove an employee (never the owner, never yourself)
+      security: [{ bearer: [] }]
+      parameters:
+        - { $ref: '#/components/parameters/Store' }
+        - { name: user, in: path, required: true, schema: { type: integer } }
+      responses:
+        '204': { description: Removed }
+        '403': { $ref: '#/components/responses/Error' }
+  /admin/sellers:
+    get:
+      tags: [Admin]
+      summary: Seller applications and sellers (permission sellers.review)
+      description: With `status=pending`, oldest first (a review queue).
+      security: [{ bearer: [] }]
+      parameters:
+        - { name: status, in: query, schema: { type: string, enum: [pending, approved, rejected, suspended] } }
+        - { name: search, in: query, schema: { type: string }, description: Legal name, register number or phone }
+        - { $ref: '#/components/parameters/Page' }
+        - { $ref: '#/components/parameters/PerPage' }
+      responses:
+        '200': { description: A page of sellers, with owner }
+  /admin/sellers/{seller}:
+    get:
+      tags: [Admin]
+      summary: One seller with owner, documents and stores
+      security: [{ bearer: [] }]
+      parameters: [{ $ref: '#/components/parameters/Seller' }]
+      responses:
+        '200': { description: The seller }
+  /admin/sellers/{seller}/documents/{document}/file:
+    get:
+      tags: [Admin]
+      summary: Download a private document (streamed, never a URL; audited)
+      security: [{ bearer: [] }]
+      parameters:
+        - { $ref: '#/components/parameters/Seller' }
+        - { name: document, in: path, required: true, schema: { type: integer } }
+      responses:
+        '200': { description: The file, with Cache-Control no-store }
+        '404': { $ref: '#/components/responses/Error' }
+  /admin/sellers/{seller}/documents/{document}/review:
+    post:
+      tags: [Admin]
+      summary: Accept or reject one document (a note is required to reject)
+      security: [{ bearer: [] }]
+      parameters:
+        - { $ref: '#/components/parameters/Seller' }
+        - { name: document, in: path, required: true, schema: { type: integer } }
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, required: [status], properties: { status: { type: string, enum: [accepted, rejected] }, note: { type: string } } } } }
+      responses:
+        '200': { description: The document }
+  /admin/sellers/{seller}/approve:
+    post:
+      tags: [Admin]
+      summary: Approve (pending only); grants the owner the seller role
+      description: Needs at least one non-rejected document (`documents_required`). Pending documents become accepted.
+      security: [{ bearer: [] }]
+      parameters: [{ $ref: '#/components/parameters/Seller' }]
+      requestBody:
+        content: { application/json: { schema: { type: object, properties: { commission_rate_bp: { type: [integer, 'null'], minimum: 0, maximum: 10000 } } } } }
+      responses:
+        '200': { description: The seller }
+        '409': { description: '`invalid_transition`', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '422': { $ref: '#/components/responses/Error' }
+  /admin/sellers/{seller}/reject:
+    post:
+      tags: [Admin]
+      summary: Reject (pending only) with a reason the applicant sees
+      security: [{ bearer: [] }]
+      parameters: [{ $ref: '#/components/parameters/Seller' }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/ReasonInput' } } }
+      responses:
+        '200': { description: The seller }
+        '409': { $ref: '#/components/responses/Error' }
+  /admin/sellers/{seller}/suspend:
+    post:
+      tags: [Admin]
+      summary: Suspend an approved seller; all their stores disappear from customers
+      security: [{ bearer: [] }]
+      parameters: [{ $ref: '#/components/parameters/Seller' }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/ReasonInput' } } }
+      responses:
+        '200': { description: The seller }
+        '409': { $ref: '#/components/responses/Error' }
+  /admin/sellers/{seller}/reinstate:
+    post:
+      tags: [Admin]
+      summary: Lift a seller suspension
+      security: [{ bearer: [] }]
+      parameters: [{ $ref: '#/components/parameters/Seller' }]
+      responses:
+        '200': { description: The seller }
+        '409': { $ref: '#/components/responses/Error' }
+  /admin/sellers/{seller}/commission:
+    patch:
+      tags: [Admin]
+      summary: Set the seller's commission in basis points (null = marketplace default)
+      security: [{ bearer: [] }]
+      parameters: [{ $ref: '#/components/parameters/Seller' }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, required: [commission_rate_bp], properties: { commission_rate_bp: { type: [integer, 'null'], minimum: 0, maximum: 10000 } } } } }
+      responses:
+        '200': { description: The seller }
+  /admin/stores:
+    get:
+      tags: [Admin]
+      summary: Every store (permission stores.manage)
+      security: [{ bearer: [] }]
+      parameters:
+        - { name: status, in: query, schema: { type: string, enum: [inactive, active, suspended] } }
+        - { name: seller_id, in: query, schema: { type: integer } }
+        - { name: search, in: query, schema: { type: string } }
+        - { $ref: '#/components/parameters/Page' }
+        - { $ref: '#/components/parameters/PerPage' }
+      responses:
+        '200': { description: A page of stores }
+  /admin/stores/{store}/suspend:
+    post:
+      tags: [Admin]
+      summary: Suspend a store (the seller can no longer change it)
+      security: [{ bearer: [] }]
+      parameters: [{ $ref: '#/components/parameters/Store' }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/ReasonInput' } } }
+      responses:
+        '200': { description: The store }
+  /admin/stores/{store}/reinstate:
+    post:
+      tags: [Admin]
+      summary: Reinstate a suspended store (back to active)
+      security: [{ bearer: [] }]
+      parameters: [{ $ref: '#/components/parameters/Store' }]
+      responses:
+        '200': { description: The store }
+  /catalog/categories:
+    get:
+      tags: [Catalog]
+      summary: The active category tree (children nested)
+      responses:
+        '200': { description: 'Roots with nested `children` (id, slug, name_ar, name_en, icon, image_url, depth)' }
+  /catalog/categories/{slug}:
+    get:
+      tags: [Catalog]
+      summary: One category with breadcrumb, active children and the specs its products have
+      parameters: [{ name: slug, in: path, required: true, schema: { type: string } }]
+      responses:
+        '200': { description: 'Category, with `breadcrumb` and `attributes`' }
+        '404': { $ref: '#/components/responses/Error' }
+  /catalog/brands:
+    get:
+      tags: [Catalog]
+      summary: Active brands
+      responses:
+        '200': { description: Brands }
+  /catalog/products:
+    get:
+      tags: [Catalog]
+      summary: Active products, newest first (search and filters in Phase 4)
+      parameters:
+        - { name: category, in: query, schema: { type: string }, description: Category slug; includes sub-categories }
+        - { name: brand, in: query, schema: { type: string } }
+        - { $ref: '#/components/parameters/Page' }
+        - { name: per_page, in: query, schema: { type: integer, maximum: 60 } }
+      responses:
+        '200': { description: 'Product cards: image_url, brand, min_price_minor (lowest visible offer with stock, null if none), compare_at_price_minor, offers_count, in_stock' }
+  /catalog/products/{slug}:
+    get:
+      tags: [Catalog]
+      summary: A product page
+      description: Images, breadcrumb, brand, option_names, active variants each with visible offers (cheapest first; `few_left` only when 5 or fewer), typed specs.
+      parameters: [{ name: slug, in: path, required: true, schema: { type: string } }]
+      responses:
+        '200': { description: Product }
+        '404': { description: Unknown or not active }
+  /seller/stores/{store}/products:
+    get:
+      tags: [Products]
+      summary: Products created by the store's seller, any status
+      security: [{ bearer: [] }]
+      parameters: [{ $ref: '#/components/parameters/Store' }, { name: status, in: query, schema: { type: string } }]
+      responses:
+        '200': { description: A page of product cards }
+    post:
+      tags: [Products]
+      summary: Propose a product (draft) with its variants and specs (products.manage)
+      description: '`attributes` are spec values by code, checked against their type. The first variant is the default. A SKU is generated when not given.'
+      security: [{ bearer: [] }]
+      parameters: [{ $ref: '#/components/parameters/Store' }]
+      responses:
+        '201': { description: The product }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /seller/stores/{store}/products/{product}:
+    get:
+      tags: [Products]
+      summary: One of the seller's products (404 for anyone else's)
+      security: [{ bearer: [] }]
+      parameters: [{ $ref: '#/components/parameters/Store' }, { name: product, in: path, required: true, schema: { type: integer } }]
+      responses:
+        '200': { description: The product, with rejection_reason }
+    patch:
+      tags: [Products]
+      summary: Edit details and/or specs; a published product goes back to draft
+      security: [{ bearer: [] }]
+      parameters: [{ $ref: '#/components/parameters/Store' }, { name: product, in: path, required: true, schema: { type: integer } }]
+      responses:
+        '200': { description: The product }
+        '409': { description: '`product_in_review`: withdraw first' }
+  /seller/stores/{store}/products/{product}/images:
+    post:
+      tags: [Products]
+      summary: Add a photo (JPG/PNG/WEBP, at least 300 px per side, up to 10)
+      security: [{ bearer: [] }]
+      parameters: [{ $ref: '#/components/parameters/Store' }, { name: product, in: path, required: true, schema: { type: integer } }]
+      requestBody:
+        content:
+          multipart/form-data:
+            schema: { type: object, required: [image], properties: { image: { type: string, format: binary }, product_variant_id: { type: integer }, alt: { type: string } } }
+      responses:
+        '201': { description: The product }
+  /seller/stores/{store}/products/{product}/submit:
+    post:
+      tags: [Products]
+      summary: Send for review
+      description: 'Needs a photo, an active variant, an Arabic description and every required spec; otherwise 422 `product_incomplete` with what is missing in `details`.'
+      security: [{ bearer: [] }]
+      parameters: [{ $ref: '#/components/parameters/Store' }, { name: product, in: path, required: true, schema: { type: integer } }]
+      responses:
+        '200': { description: Now pending_review }
+        '422': { $ref: '#/components/responses/Error' }
+  /seller/stores/{store}/offers:
+    get:
+      tags: [Products]
+      summary: The store's offers with exact stock (low_stock=1 for those at or under their threshold)
+      security: [{ bearer: [] }]
+      parameters: [{ $ref: '#/components/parameters/Store' }]
+      responses:
+        '200': { description: A page of offers }
+    post:
+      tags: [Products]
+      summary: Offer a variant (published product, or the seller's own draft)
+      description: 'One offer per store per variant (409 `offer_exists`). `compare_at_price_minor` must be higher than the price. `quantity` needs inventory.manage.'
+      security: [{ bearer: [] }]
+      parameters: [{ $ref: '#/components/parameters/Store' }]
+      responses:
+        '201': { description: The offer }
+  /seller/stores/{store}/offers/{offer}/stock:
+    put:
+      tags: [Products]
+      summary: Set units on hand (inventory.manage); never below what's reserved
+      security: [{ bearer: [] }]
+      parameters: [{ $ref: '#/components/parameters/Store' }, { name: offer, in: path, required: true, schema: { type: integer } }]
+      requestBody:
+        content: { application/json: { schema: { type: object, required: [quantity], properties: { quantity: { type: integer, minimum: 0 }, low_stock_threshold: { type: integer } } } } }
+      responses:
+        '200': { description: The offer }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /admin/products:
+    get:
+      tags: [Admin]
+      summary: Products for moderation (products.moderate); status=pending_review is the queue, oldest first
+      security: [{ bearer: [] }]
+      responses:
+        '200': { description: A page of product cards }
+  /admin/products/{product}/approve:
+    post:
+      tags: [Admin]
+      summary: Publish a product under review
+      security: [{ bearer: [] }]
+      parameters: [{ name: product, in: path, required: true, schema: { type: integer } }]
+      responses:
+        '200': { description: The product }
+        '409': { $ref: '#/components/responses/Error' }
+  /admin/products/{product}/reject:
+    post:
+      tags: [Admin]
+      summary: Reject a product under review, with a reason the seller sees
+      security: [{ bearer: [] }]
+      parameters: [{ name: product, in: path, required: true, schema: { type: integer } }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/ReasonInput' } } } }
+      responses:
+        '200': { description: The product }
+  /admin/offers/{offer}/block:
+    post:
+      tags: [Admin]
+      summary: Block an offer; the seller can't reactivate it (unblock returns it paused)
+      security: [{ bearer: [] }]
+      parameters: [{ name: offer, in: path, required: true, schema: { type: integer } }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/ReasonInput' } } } }
+      responses:
+        '200': { description: The offer }
+  /admin/categories:
+    get:
+      tags: [Admin]
+      summary: All categories, inactive ones too (catalog.manage)
+      security: [{ bearer: [] }]
+      responses:
+        '200': { description: Categories }
+    post:
+      tags: [Admin]
+      summary: Create a category (any depth); slug from the English name
+      security: [{ bearer: [] }]
+      responses:
+        '201': { description: The category }
+  /admin/categories/{category}:
+    patch:
+      tags: [Admin]
+      summary: Edit or move a category (moving under its own subtree is refused)
+      security: [{ bearer: [] }]
+      parameters: [{ name: category, in: path, required: true, schema: { type: integer } }]
+      responses:
+        '200': { description: The category }
+    delete:
+      tags: [Admin]
+      summary: Delete an empty leaf category (otherwise deactivate it)
+      security: [{ bearer: [] }]
+      parameters: [{ name: category, in: path, required: true, schema: { type: integer } }]
+      responses:
+        '204': { description: Deleted }
+        '409': { $ref: '#/components/responses/Error' }
+  /admin/categories/{category}/attributes:
+    post:
+      tags: [Admin]
+      summary: Define a spec for a category (inherited by sub-categories)
+      security: [{ bearer: [] }]
+      parameters: [{ name: category, in: path, required: true, schema: { type: integer } }]
+      responses:
+        '201': { description: The attribute }
+  /admin/brands:
+    post:
+      tags: [Admin]
+      summary: Create a brand
+      security: [{ bearer: [] }]
+      responses:
+        '201': { description: The brand }
+  /catalog/home:
+    get:
+      tags: [Catalog]
+      summary: Home page sections
+      description: banners, categories, daily_offers, featured, popular_stores, recommended (personal when signed in), popular_searches.
+      responses:
+        '200': { description: Sections }
+  /catalog/search:
+    get:
+      tags: [Catalog]
+      summary: Product search with filters, sorting and facets
+      description: |
+        Arabic is normalized (hamza, ة/ه, ى/ي, diacritics, digits); typos and
+        a few synonyms are tolerated. Prices come from the database. With
+        Meilisearch down, `meta.engine` is `database` and facets are empty.
+      parameters:
+        - { name: q, in: query, schema: { type: string, maxLength: 100 } }
+        - { name: category, in: query, schema: { type: string }, description: Slug; includes sub-categories }
+        - { name: 'brands[]', in: query, schema: { type: array, items: { type: string } }, style: form, explode: true }
+        - { name: 'stores[]', in: query, schema: { type: array, items: { type: integer } }, style: form, explode: true }
+        - { name: min_price, in: query, schema: { type: integer }, description: Minor units }
+        - { name: max_price, in: query, schema: { type: integer }, description: Minor units }
+        - { name: in_stock, in: query, schema: { type: boolean } }
+        - { name: sort, in: query, schema: { type: string, enum: [relevance, price_asc, price_desc, newest, popular] } }
+        - { $ref: '#/components/parameters/Page' }
+      responses:
+        '200': { description: 'Product cards; meta has page, total, last_page, engine and facets (brands, stores, categories, in_stock)' }
+  /catalog/autocomplete:
+    get:
+      tags: [Catalog]
+      summary: Suggestions while typing (products, categories, brands)
+      parameters: [{ name: q, in: query, required: true, schema: { type: string } }]
+      responses:
+        '200': { description: Suggestions }
+  /catalog/popular-searches:
+    get:
+      tags: [Catalog]
+      summary: Most searched queries of the last 30 days that had results (anonymous counts)
+      responses:
+        '200': { description: List of strings }
+  /catalog/compare:
+    get:
+      tags: [Catalog]
+      summary: Compare 2 to 4 published products
+      parameters: [{ name: products, in: query, required: true, schema: { type: string }, description: Comma-separated slugs }]
+      responses:
+        '200': { description: 'products, and rows (key, label_ar, unit, type, group, values, best, differs)' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /catalog/products/{slug}/similar:
+    get:
+      tags: [Catalog]
+      summary: Up to 8 products from the same category branch, closest in price first
+      parameters: [{ name: slug, in: path, required: true, schema: { type: string } }]
+      responses:
+        '200': { description: Product cards }
+  /me/favorites:
+    get:
+      tags: [Customer]
+      summary: The customer's published favorites, newest first
+      security: [{ bearer: [] }]
+      responses:
+        '200': { description: A page of product cards }
+  /me/favorites/ids:
+    get:
+      tags: [Customer]
+      summary: Ids of favorite products (for hearts in lists)
+      security: [{ bearer: [] }]
+      responses:
+        '200': { description: List of ids }
+  /me/favorites/{product}:
+    put:
+      tags: [Customer]
+      summary: Save a published product (idempotent)
+      security: [{ bearer: [] }]
+      parameters: [{ name: product, in: path, required: true, schema: { type: integer } }]
+      responses:
+        '200': { description: Saved }
+        '404': { description: Unknown or not published }
+    delete:
+      tags: [Customer]
+      summary: Unsave
+      security: [{ bearer: [] }]
+      parameters: [{ name: product, in: path, required: true, schema: { type: integer } }]
+      responses:
+        '200': { description: Removed }
+  /cart:
+    get:
+      tags: [Customer]
+      summary: The cart, grouped by store and re-priced
+      description: |
+        Each line has a state (ok, not_enough_stock, out_of_stock, unavailable)
+        and price_changed_from_minor when the price changed since adding.
+        Totals count only lines that can be bought; can_checkout is true
+        only when every line is ok. Nothing is reserved until checkout.
+      security: [{ bearer: [] }]
+      responses:
+        '200': { description: Cart }
+    delete:
+      tags: [Customer]
+      summary: Empty the cart
+      security: [{ bearer: [] }]
+      responses:
+        '200': { description: Empty cart }
+  /cart/items:
+    post:
+      tags: [Customer]
+      summary: Add an offer (adds to the line if already there)
+      security: [{ bearer: [] }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, required: [offer_id], properties: { offer_id: { type: integer }, quantity: { type: integer, minimum: 1, maximum: 50 } } } } }
+      responses:
+        '201': { description: The cart }
+        '422': { description: '`offer_unavailable`, `out_of_stock`, or `quantity_unavailable` with details.available' }
+  /cart/items/{item}:
+    patch:
+      tags: [Customer]
+      summary: Set the quantity (also accepts today's price)
+      security: [{ bearer: [] }]
+      parameters: [{ name: item, in: path, required: true, schema: { type: integer } }]
+      responses:
+        '200': { description: The cart }
+        '404': { description: Not your cart item }
+    delete:
+      tags: [Customer]
+      summary: Remove a line
+      security: [{ bearer: [] }]
+      parameters: [{ name: item, in: path, required: true, schema: { type: integer } }]
+      responses:
+        '200': { description: The cart }
+  /me/addresses:
+    get:
+      tags: [Customer]
+      summary: The address book, default first
+      security: [{ bearer: [] }]
+      responses:
+        '200': { description: Addresses }
+    post:
+      tags: [Customer]
+      summary: Add an address (the first one becomes the default)
+      security: [{ bearer: [] }]
+      responses:
+        '201': { description: The address }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /me/addresses/{address}:
+    patch:
+      tags: [Customer]
+      summary: Edit, or make default
+      security: [{ bearer: [] }]
+      parameters: [{ name: address, in: path, required: true, schema: { type: integer } }]
+      responses:
+        '200': { description: The address }
+        '404': { description: Not yours }
+    delete:
+      tags: [Customer]
+      summary: Delete (another address becomes default)
+      security: [{ bearer: [] }]
+      parameters: [{ name: address, in: path, required: true, schema: { type: integer } }]
+      responses:
+        '204': { description: Deleted }
+  /checkout:
+    get:
+      tags: [Orders]
+      summary: Preview the order from the cart (nothing saved)
+      description: 'Groups per store with delivery price and estimated date, the coupon discount shared across stores, totals, problems (lines that cannot be bought), payment methods, can_place.'
+      security: [{ bearer: [] }]
+      parameters:
+        - { name: address_id, in: query, schema: { type: integer }, description: Defaults to the default address }
+        - { name: coupon_code, in: query, schema: { type: string } }
+      responses:
+        '200': { description: Preview }
+    post:
+      tags: [Orders]
+      summary: Place the order
+      description: |
+        Requires header Idempotency-Key (8–80 chars). The same key from the
+        same customer returns the existing order with meta.created false.
+        One transaction: stock rows locked, availability and prices checked,
+        stock reserved, order and one seller order per store created, payment
+        started, cart emptied. Errors: 409 cart_changed (details.problems),
+        409 totals_changed (details.total_minor), 422 coupon_invalid,
+        422 cart_empty, 422 payment_method_unavailable.
+      security: [{ bearer: [] }]
+      parameters: [{ name: Idempotency-Key, in: header, required: true, schema: { type: string } }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [address_id, payment_method]
+              properties:
+                address_id: { type: integer }
+                payment_method: { type: string, enum: [cod] }
+                coupon_code: { type: [string, 'null'] }
+                notes: { type: [string, 'null'], maxLength: 500 }
+                expected_total_minor: { type: integer }
+      responses:
+        '201': { description: The order (meta.created true) }
+        '200': { description: The order already placed with this key }
+        '409': { $ref: '#/components/responses/Error' }
+  /orders:
+    get:
+      tags: [Orders]
+      summary: The customer's orders, newest first
+      security: [{ bearer: [] }]
+      responses:
+        '200': { description: Order summaries }
+  /orders/{number}:
+    get:
+      tags: [Orders]
+      summary: One order with each store's part, items, tracking step and history
+      security: [{ bearer: [] }]
+      parameters: [{ name: number, in: path, required: true, schema: { type: string } }]
+      responses:
+        '200': { description: Order }
+        '404': { description: Unknown or someone else's }
+  /orders/{number}/cancel:
+    post:
+      tags: [Orders]
+      summary: Cancel every part not yet being prepared (stock released)
+      security: [{ bearer: [] }]
+      parameters: [{ name: number, in: path, required: true, schema: { type: string } }]
+      responses:
+        '200': { description: Order }
+        '409': { description: not_cancellable }
+  /orders/{number}/confirm-receipt:
+    post:
+      tags: [Orders]
+      summary: The customer received the delivered parts (completed)
+      security: [{ bearer: [] }]
+      parameters: [{ name: number, in: path, required: true, schema: { type: string } }]
+      responses:
+        '200': { description: Order }
+  /seller/stores/{store}/orders:
+    get:
+      tags: [Stores]
+      summary: The store's orders (orders.process); open statuses oldest first; meta.counts per status
+      security: [{ bearer: [] }]
+      parameters: [{ $ref: '#/components/parameters/Store' }, { name: status, in: query, schema: { type: string } }]
+      responses:
+        '200': { description: Store orders with customer contact, address, commission and payable }
+  /seller/stores/{store}/orders/{sellerOrder}/status:
+    post:
+      tags: [Stores]
+      summary: Move the order on (confirmed, processing, shipped, delivered)
+      description: Shipping consumes the reserved stock. Invalid moves answer 409 invalid_transition.
+      security: [{ bearer: [] }]
+      parameters: [{ $ref: '#/components/parameters/Store' }, { name: sellerOrder, in: path, required: true, schema: { type: integer } }]
+      responses:
+        '200': { description: Store order }
+        '409': { $ref: '#/components/responses/Error' }
+  /seller/stores/{store}/orders/{sellerOrder}/items/{item}/cancel:
+    post:
+      tags: [Stores]
+      summary: Partial fulfilment - cancel some units of a line (before shipping)
+      security: [{ bearer: [] }]
+      parameters:
+        - { $ref: '#/components/parameters/Store' }
+        - { name: sellerOrder, in: path, required: true, schema: { type: integer } }
+        - { name: item, in: path, required: true, schema: { type: integer } }
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [quantity, reason], properties: { quantity: { type: integer }, reason: { type: string } } } } } }
+      responses:
+        '200': { description: Store order with recomputed totals }
+  /admin/orders:
+    get:
+      tags: [Admin]
+      summary: All orders (orders.view_all); search by number or customer phone
+      security: [{ bearer: [] }]
+      responses:
+        '200': { description: Orders }
+  /admin/seller-orders/{sellerOrder}/status:
+    post:
+      tags: [Admin]
+      summary: Staff move a seller order along any valid path (orders.manage)
+      security: [{ bearer: [] }]
+      parameters: [{ name: sellerOrder, in: path, required: true, schema: { type: integer } }]
+      responses:
+        '200': { description: The order }
+  /admin/coupons:
+    get:
+      tags: [Admin]
+      summary: Discount codes (promotions.manage)
+      security: [{ bearer: [] }]
+      responses:
+        '200': { description: Coupons }
+    post:
+      tags: [Admin]
+      summary: Create a discount code (percent 1–90 or fixed amount; limits, dates, minimum)
+      security: [{ bearer: [] }]
+      responses:
+        '201': { description: Coupon }
+  /seller/stores/{store}/reports:
+    get:
+      tags: [Seller]
+      summary: Store report for a period (reports.view in the store); finance only for finance.view
+      security: [{ bearer: [] }]
+      parameters:
+        - { name: store, in: path, required: true, schema: { type: integer } }
+        - { name: period, in: query, schema: { type: string, enum: ['7d', '30d', '90d'], default: '30d' } }
+      responses:
+        '200':
+          description: StoreReport (orders, by_status, pending, gross_sales_minor, revenue_minor, average_order_minor, cancellation_rate, finance, series, best_sellers, low_stock)
+        '404': { description: Not a member of this store }
+  /admin/reports:
+    get:
+      tags: [Admin]
+      summary: Marketplace report for a period (finance.view)
+      security: [{ bearer: [] }]
+      parameters:
+        - { name: period, in: query, schema: { type: string, enum: ['7d', '30d', '90d'], default: '30d' } }
+      responses:
+        '200':
+          description: MarketplaceReport (gmv_minor, delivered_sales_minor, discounts_minor, shipping_minor, refunds_minor, commission_minor, marketplace_revenue_minor, seller_payables_minor, new_customers, series, top_stores, best_sellers)
+  /admin/queues:
+    get:
+      tags: [Admin]
+      summary: What's waiting for staff (users.view)
+      security: [{ bearer: [] }]
+      responses:
+        '200':
+          description: pending_sellers, pending_products, open_orders, late_orders (unconfirmed for more than a day), stores, customers
+components:
+  securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer
+  responses:
+    Error:
+      description: Error
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    ValidationError:
+      description: Validation failed; `details` maps fields to messages
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    UserOk:
+      description: The user
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              data: { $ref: '#/components/schemas/User' }
+    CodeSent:
+      description: Code sent (meta.dev_code only in local development without an SMS provider)
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              data: { type: object, properties: { message: { type: string } } }
+              meta: { type: object, properties: { dev_code: { type: string } } }
+  parameters:
+    Page: { name: page, in: query, schema: { type: integer, minimum: 1 } }
+    PerPage: { name: per_page, in: query, schema: { type: integer, minimum: 1, maximum: 100 } }
+    Store: { name: store, in: path, required: true, schema: { type: integer } }
+    Seller: { name: seller, in: path, required: true, schema: { type: integer } }
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              examples: [validation_failed, unauthenticated, forbidden, not_found, too_many_requests, invalid_credentials, account_suspended, server_error]
+            message: { type: string, examples: ['البيانات المدخلة غير صحيحة.'] }
+            details:
+              type: object
+              description: Field -> messages for validation errors; other errors may carry values (code_cooldown -> retry_after).
+              additionalProperties:
+                oneOf:
+                  - { type: array, items: { type: string } }
+                  - { type: [string, integer] }
+    HealthResponse:
+      type: object
+      properties:
+        data:
+          type: object
+          properties:
+            status: { type: string, enum: [ok, degraded] }
+            service: { type: string }
+            version: { type: string }
+            time: { type: string, format: date-time }
+            checks:
+              type: object
+              additionalProperties:
+                type: object
+                properties:
+                  status: { type: string, enum: [up, down] }
+                  ms: { type: number }
+    RegisterInput:
+      type: object
+      required: [name, phone, password]
+      properties:
+        name: { type: string, minLength: 2, maxLength: 100 }
+        phone: { type: string, examples: ['0933123456', '+963933123456', '٠٩٣٣١٢٣٤٥٦'] }
+        email: { type: [string, 'null'], format: email }
+        password: { type: string, minLength: 8, maxLength: 72, description: At least one letter and one digit }
+        locale: { type: string, enum: [ar, en] }
+    LoginInput:
+      type: object
+      required: [phone, password]
+      properties:
+        phone: { type: string }
+        password: { type: string }
+    User:
+      type: object
+      properties:
+        id: { type: integer }
+        name: { type: string }
+        phone: { type: string, examples: ['+963933123456'] }
+        phone_verified: { type: boolean }
+        email: { type: [string, 'null'] }
+        locale: { type: string, enum: [ar, en] }
+        roles:
+          type: array
+          items: { type: string, enum: [customer, seller, support, admin, super_admin] }
+        created_at: { type: string, format: date-time }
+    Session:
+      type: object
+      properties:
+        user: { $ref: '#/components/schemas/User' }
+        token: { type: string }
+        token_type: { type: string, const: Bearer }
+        expires_in_minutes: { type: [integer, 'null'] }
+    Role:
+      type: object
+      properties:
+        name: { type: string }
+        label_ar: { type: string }
+        label_en: { type: string }
+        permissions:
+          type: array
+          items: { type: string }
+    CodeInput:
+      type: object
+      required: [code]
+      properties:
+        code: { type: string, description: 6 digits; Arabic-Indic digits are accepted }
+    ReasonInput:
+      type: object
+      required: [reason]
+      properties:
+        reason: { type: string, minLength: 3, maxLength: 1000 }
+    PageMeta:
+      type: object
+      properties:
+        page: { type: integer }
+        per_page: { type: integer }
+        total: { type: integer }
+        last_page: { type: integer }
+    AuditLogEntry:
+      type: object
+      properties:
+        id: { type: integer }
+        action: { type: string, examples: [seller.approved, store.member_added, auth.password_reset, seller.document_viewed] }
+        actor: { type: [object, 'null'], properties: { id: { type: integer }, name: { type: string }, phone: { type: string } } }
+        subject_type: { type: [string, 'null'] }
+        subject_id: { type: [integer, 'null'] }
+        properties: { type: object, description: Context; secrets are redacted }
+        ip_address: { type: [string, 'null'] }
+        user_agent: { type: [string, 'null'] }
+        created_at: { type: string, format: date-time }
+    SellerApplicationInput:
+      type: object
+      required: [type, legal_name, contact_phone, city, address]
+      properties:
+        type: { type: string, enum: [individual, company] }
+        legal_name: { type: string, maxLength: 200 }
+        commercial_register_no: { type: [string, 'null'], description: Required for companies }
+        tax_number: { type: [string, 'null'] }
+        contact_phone: { type: string }
+        contact_email: { type: [string, 'null'], format: email }
+        city: { type: string }
+        address: { type: string }
+    SellerDocument:
+      type: object
+      description: Metadata only. No path or URL is ever returned.
+      properties:
+        id: { type: integer }
+        type: { type: string, enum: [commercial_register, id_card, tax_certificate, other] }
+        type_label: { type: string }
+        original_name: { type: string }
+        mime_type: { type: string, description: Detected from the content }
+        size_bytes: { type: integer }
+        status: { type: string, enum: [pending, accepted, rejected] }
+        status_label: { type: string }
+        review_note: { type: [string, 'null'] }
+        reviewed_at: { type: [string, 'null'], format: date-time }
+        created_at: { type: string, format: date-time }
+    Seller:
+      allOf:
+        - { $ref: '#/components/schemas/SellerApplicationInput' }
+        - type: object
+          properties:
+            id: { type: integer }
+            type_label: { type: string }
+            status: { type: string, enum: [pending, approved, rejected, suspended] }
+            status_label: { type: string }
+            rejection_reason: { type: [string, 'null'] }
+            suspension_reason: { type: [string, 'null'] }
+            commission_rate_bp: { type: integer, description: Effective commission in basis points (800 = 8%) }
+            reviewed_at: { type: [string, 'null'], format: date-time }
+            created_at: { type: string, format: date-time }
+            owner: { type: object, description: Reviewers only }
+            documents: { type: array, items: { $ref: '#/components/schemas/SellerDocument' } }
+            stores: { type: array, items: { $ref: '#/components/schemas/Store' } }
+    StoreInput:
+      type: object
+      properties:
+        name: { type: string, minLength: 2, maxLength: 150, description: Required on create }
+        city: { type: string, description: Required on create }
+        description: { type: [string, 'null'], maxLength: 2000 }
+        phone: { type: [string, 'null'] }
+        address: { type: [string, 'null'] }
+        lat: { type: [number, 'null'], minimum: 32, maximum: 37.5 }
+        lng: { type: [number, 'null'], minimum: 35.5, maximum: 42.5 }
+        return_policy: { type: [string, 'null'], maxLength: 2000 }
+    Store:
+      allOf:
+        - { $ref: '#/components/schemas/StoreInput' }
+        - type: object
+          properties:
+            id: { type: integer }
+            seller_id: { type: integer }
+            slug: { type: string }
+            status: { type: string, enum: [inactive, active, suspended] }
+            status_label: { type: string }
+            suspension_reason: { type: [string, 'null'] }
+            logo_url: { type: [string, 'null'] }
+            banner_url: { type: [string, 'null'] }
+            rating_avg: { type: number }
+            rating_count: { type: integer }
+            created_at: { type: string, format: date-time }
+            my_role: { type: string, enum: [owner, manager, staff], description: Through the caller's membership }
+            my_permissions: { type: array, items: { type: string } }
+    StoreMember:
+      type: object
+      properties:
+        user_id: { type: integer }
+        name: { type: string }
+        phone: { type: string }
+        role: { type: string, enum: [owner, manager, staff] }
+        role_label: { type: string }
+        permissions: { type: array, items: { type: string } }
+        added_at: { type: string, format: date-time }
+    StoreMemberInput:
+      type: object
+      required: [role]
+      properties:
+        phone: { type: string, description: POST only }
+        role: { type: string, enum: [manager, staff] }
+        permissions:
+          type: array
+          description: Staff only
+          items: { type: string, enum: [products.manage, inventory.manage, orders.process, reports.view] }
