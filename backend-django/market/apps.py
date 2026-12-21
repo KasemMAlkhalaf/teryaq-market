@@ -1,0 +1,11 @@
+from django.apps import AppConfig
+
+
+class MarketConfig(AppConfig):
+    name = "market"
+    default_auto_field = "django.db.models.BigAutoField"
+
+    def ready(self):
+        from .search import connect_signals
+
+        connect_signals()

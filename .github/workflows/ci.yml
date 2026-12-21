@@ -76,6 +76,42 @@ jobs:
       - run: npm run typecheck
       - run: npm run build
 
+  backend-django:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: backend-django
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: teryaq_market
+          POSTGRES_USER: teryaq_market
+          POSTGRES_PASSWORD: ci_password
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U teryaq_market" --health-interval 5s --health-timeout 3s --health-retries 20
+      meilisearch:
+        image: getmeili/meilisearch:v1.12
+        env:
+          MEILI_ENV: development
+          MEILI_MASTER_KEY: ci_meili_key
+        ports: ['7700:7700']
+    env:
+      DB_HOST: 127.0.0.1
+      DB_PASSWORD: ci_password
+      MEILISEARCH_HOST: http://127.0.0.1:7700
+      MEILISEARCH_KEY: ci_meili_key
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - run: pip install -r requirements.txt
+      - run: python manage.py check
+      - name: Tests (PostgreSQL + Meilisearch)
+        run: python manage.py test market
+
   mobile:
     runs-on: ubuntu-24.04
     defaults:

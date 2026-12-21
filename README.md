@@ -10,6 +10,6 @@
 - **Sellers:** apply to sell, open a store, add products with variants and photos, manage stock and orders (confirm → prepare → ship → deliver), team roles and sales charts.
 - **Admins:** seller applications, product review, orders, users, categories, discount codes, marketplace numbers and an audit log.
 
-Built with Laravel, PostgreSQL, Meilisearch, Flutter and Next.js.
+Built with Django, PostgreSQL, Meilisearch, Flutter and Next.js. The backend was first written in Laravel; the Django version keeps the same API and runs the live demo.
 
 Part of the Teryaq platform: [Maps](https://github.com/KasemMAlkhalaf/teryaq-maps) · [Bank](https://github.com/KasemMAlkhalaf/teryaq-bank)
