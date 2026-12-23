@@ -97,7 +97,8 @@ class OrderBackend {
         'problems': [],
         'payment_methods': [
           {'method': 'cod', 'label': 'الدفع نقداً عند الاستلام'},
-          if (bankPay) {'method': 'teryaq_pay', 'label': 'الدفع بمحفظة ترياق بنك'},
+          if (bankPay)
+            {'method': 'teryaq_pay', 'label': 'الدفع بمحفظة ترياق بنك'},
         ],
         'can_place': address != null && (coupon == null || valid),
       },
@@ -190,7 +191,8 @@ class OrderBackend {
         final created = !orders.containsKey(number);
         orders[number] = _order(number, 'placed');
         if (body['payment_method'] == 'teryaq_pay') {
-          orders[number]!['payment_status_label'] = 'بانتظار الدفع من ترياق بنك';
+          orders[number]!['payment_status_label'] =
+              'بانتظار الدفع من ترياق بنك';
           orders[number]!['payment_action'] = {
             'type': 'teryaq_pay',
             'payment_id': 'pi_test',
@@ -326,38 +328,49 @@ void main() {
     },
   );
 
-  testWidgets('paying with Teryaq Bank: the order shows how to open the bank app', (tester) async {
-    final backend = OrderBackend()..bankPay = true;
-    backend.addresses.add({
-      'id': 1, 'recipient_name': 'سارة', 'phone': '+963933123456', 'city': 'دمشق', 'area': 'المزة',
-      'is_default': true, 'one_line': 'دمشق، المزة',
-    });
-    await backend.store.write('token');
-    tester.view.physicalSize = const Size(1080, 6000);
-    tester.view.devicePixelRatio = 2.5;
-    addTearDown(tester.view.reset);
-    await tester.pumpWidget(
-      TeryaqMarketApp(
-        api: backend.client(),
-        recentSearches: MemoryRecentSearchStore(),
-        splashDuration: const Duration(milliseconds: 1),
-        healthRefresh: null,
-      ),
-    );
-    await tester.pumpAndSettle();
-    await tester.tap(_tab('السلة'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('إتمام الطلب'));
-    await tester.pumpAndSettle();
+  testWidgets(
+    'paying with Teryaq Bank: the order shows how to open the bank app',
+    (tester) async {
+      final backend = OrderBackend()..bankPay = true;
+      backend.addresses.add({
+        'id': 1,
+        'recipient_name': 'سارة',
+        'phone': '+963933123456',
+        'city': 'دمشق',
+        'area': 'المزة',
+        'is_default': true,
+        'one_line': 'دمشق، المزة',
+      });
+      await backend.store.write('token');
+      tester.view.physicalSize = const Size(1080, 6000);
+      tester.view.devicePixelRatio = 2.5;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        TeryaqMarketApp(
+          api: backend.client(),
+          recentSearches: MemoryRecentSearchStore(),
+          splashDuration: const Duration(milliseconds: 1),
+          healthRefresh: null,
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(_tab('السلة'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('إتمام الطلب'));
+      await tester.pumpAndSettle();
 
-    await tester.tap(find.text('الدفع بمحفظة ترياق بنك'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.textContaining('تأكيد الطلب'));
-    await tester.pumpAndSettle();
+      await tester.tap(find.text('الدفع بمحفظة ترياق بنك'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.textContaining('تأكيد الطلب'));
+      await tester.pumpAndSettle();
 
-    expect(backend.placeCalls.single['payment_method'], 'teryaq_pay');
-    expect(find.byKey(const ValueKey('teryaq-pay')), findsOneWidget);
-    expect(find.text('افتح ترياق بنك للدفع'), findsOneWidget);
-    expect(find.text('بتاريخ 16/11/2026 · بانتظار الدفع من ترياق بنك'), findsOneWidget);
-  });
+      expect(backend.placeCalls.single['payment_method'], 'teryaq_pay');
+      expect(find.byKey(const ValueKey('teryaq-pay')), findsOneWidget);
+      expect(find.text('افتح ترياق بنك للدفع'), findsOneWidget);
+      expect(
+        find.text('بتاريخ 16/11/2026 · بانتظار الدفع من ترياق بنك'),
+        findsOneWidget,
+      );
+    },
+  );
 }

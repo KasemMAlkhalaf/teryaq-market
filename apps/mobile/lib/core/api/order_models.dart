@@ -328,7 +328,9 @@ class OrderDetail {
     canConfirmReceipt: json['can_confirm_receipt'] as bool? ?? false,
     payment: json['payment_action'] == null
         ? null
-        : PaymentAction.fromJson(json['payment_action'] as Map<String, dynamic>),
+        : PaymentAction.fromJson(
+            json['payment_action'] as Map<String, dynamic>,
+          ),
   );
 
   final OrderSummary summary;
@@ -346,7 +348,11 @@ class OrderDetail {
 
 /// An unpaid Teryaq Bank payment: the link the bank app opens.
 class PaymentAction {
-  const PaymentAction({required this.link, required this.amountMinor, this.expiresAt});
+  const PaymentAction({
+    required this.link,
+    required this.amountMinor,
+    this.expiresAt,
+  });
 
   factory PaymentAction.fromJson(Map<String, dynamic> json) => PaymentAction(
     link: json['qr_payload'] as String,

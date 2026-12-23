@@ -265,7 +265,10 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            const Text('ادفع بمحفظة ترياق بنك', style: TextStyle(fontWeight: FontWeight.w800)),
+            const Text(
+              'ادفع بمحفظة ترياق بنك',
+              style: TextStyle(fontWeight: FontWeight.w800),
+            ),
             const SizedBox(height: 4),
             Text(
               'المبلغ ${formatSyp(pay.amountMinor)}. يبدأ المتجر بتجهيز طلبك بعد الدفع.',
@@ -276,14 +279,26 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
               icon: const Icon(Icons.account_balance_wallet_outlined),
               label: const Text('افتح ترياق بنك للدفع'),
               onPressed: () async {
-                final opened = await launchUrl(Uri.parse(pay.link), mode: LaunchMode.externalApplication);
+                final opened = await launchUrl(
+                  Uri.parse(pay.link),
+                  mode: LaunchMode.externalApplication,
+                );
                 if (!opened && mounted) {
-                  showMessage(context, 'ثبّت تطبيق ترياق بنك، أو امسح الرمز من هاتف آخر.');
+                  showMessage(
+                    context,
+                    'ثبّت تطبيق ترياق بنك، أو امسح الرمز من هاتف آخر.',
+                  );
                 }
               },
             ),
             const SizedBox(height: 10),
-            Center(child: QrImageView(data: pay.link, size: 160, semanticsLabel: 'رمز الدفع بترياق بنك')),
+            Center(
+              child: QrImageView(
+                data: pay.link,
+                size: 160,
+                semanticsLabel: 'رمز الدفع بترياق بنك',
+              ),
+            ),
             // On a computer there's no bank app to open: copy the code and
             // paste it in the bank app's "دفع QR" screen.
             TextButton.icon(
@@ -291,11 +306,19 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
               icon: const Icon(Icons.copy, size: 18),
               label: const Text('نسخ رمز الدفع'),
               onPressed: () {
-                Clipboard.setData(ClipboardData(text: pay.link.split('/').last));
-                showMessage(context, 'نُسخ رمز الدفع. الصقه في ترياق بنك ← دفع QR.');
+                Clipboard.setData(
+                  ClipboardData(text: pay.link.split('/').last),
+                );
+                showMessage(
+                  context,
+                  'نُسخ رمز الدفع. الصقه في ترياق بنك ← دفع QR.',
+                );
               },
             ),
-            TextButton(onPressed: _load, child: const Text('دفعت؟ حدّث الحالة')),
+            TextButton(
+              onPressed: _load,
+              child: const Text('دفعت؟ حدّث الحالة'),
+            ),
           ],
         ),
       ),

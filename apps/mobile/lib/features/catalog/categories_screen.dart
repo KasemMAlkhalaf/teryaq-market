@@ -35,7 +35,9 @@ class _CategoriesScreenState extends State<CategoriesScreen> {
           if (snapshot.hasError) {
             return _Retry(
               message: '${snapshot.error}',
-              onRetry: () => setState(() { _tree = widget.api.categories(); }),
+              onRetry: () => setState(() {
+                _tree = widget.api.categories();
+              }),
             );
           }
           final roots = snapshot.data;
