@@ -1,6 +1,6 @@
 # Teryaq Market: Laravel → Django port
 
-Live on Django since 2026-12-21 (the Laravel code stays in ../backend; the old server image is tagged
+Live on Django since 2026-12-21 (the Laravel code is under the git tag `laravel-final`; the old server image is tagged
 `teryaq/market-api:laravel` for a rollback). Same rules as the bank port:
 
 - Same API: paths under /api/v1, JSON shapes and key order, PHP-style numbers (whole floats as ints, `[]` for empty

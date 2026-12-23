@@ -5,36 +5,43 @@ name: teryaq-market
 
 x-backend: &backend
   build:
-    # The image copies nothing from the repo (code is bind-mounted), so the
-    # context is just this folder: sending the whole repo would be slow.
-    context: infrastructure/docker/php
-  image: teryaq-market-php:dev
-  working_dir: /app
-  volumes:
-    - ./backend:/app
-    # vendor lives in a named volume: much faster than the Windows bind mount.
-    - vendor:/app/vendor
-  # No env_file: Laravel reads backend/.env itself. Exporting it as real
-  # environment variables would override the test settings in phpunit.xml.
+    context: backend-django
+  image: teryaq-market-api:dev
+  environment: &backend-env
+    ROLE: web
+    APP_ENV: local
+    APP_DEBUG: "true"
+    APP_TIMEZONE: Asia/Damascus
+    DB_HOST: db
+    DB_PASSWORD: ${DB_PASSWORD:-market_dev_password}
+    REDIS_HOST: redis
+    MEILISEARCH_HOST: http://meilisearch:7700
+    MEILISEARCH_KEY: ${MEILI_MASTER_KEY:-market_dev_meili_key_change_me}
+    AWS_ENDPOINT: http://storage:8333
+    AWS_URL: http://127.0.0.1:9000/market-public
+    AWS_DEFAULT_REGION: us-east-1
+    AWS_ACCESS_KEY_ID: teryaq
+    AWS_SECRET_ACCESS_KEY: market_dev_storage_secret
   depends_on:
     db:
       condition: service_healthy
     redis:
       condition: service_healthy
+    storage-setup:
+      condition: service_completed_successfully
 
 services:
   api:
     <<: *backend
-    # Several PHP workers: the apps send requests in parallel, and checkout
-    # concurrency can be exercised for real against the dev server.
-    environment:
-      PHP_CLI_SERVER_WORKERS: "4"
     ports:
-      - "127.0.0.1:8100:8000"
+      - "127.0.0.1:8100:80"
 
-  queue:
+  worker:
     <<: *backend
-    command: ["php", "artisan", "queue:work", "--tries=3", "--sleep=2"]
+    environment:
+      <<: *backend-env
+      ROLE: worker
+    command: ["python", "manage.py", "scheduler"]
     profiles: ["workers"]
 
   db:
@@ -105,7 +112,6 @@ services:
     restart: "no"
 
 volumes:
-  vendor:
   pgdata:
   meili:
   storage:

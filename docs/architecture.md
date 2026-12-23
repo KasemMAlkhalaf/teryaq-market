@@ -1,5 +1,7 @@
 # Teryaq Market architecture
 
+> **Backend now in Django** (`backend-django/`, same API and database; see its PORTING.md). This document was written for the first, Laravel version: its file paths and class names refer to that code, kept under the git tag `laravel-final`. The module design, data model and decisions still apply.
+
 Teryaq Market is a multi-vendor marketplace for Syria. This document records how the system is shaped and why. The decision records at the end explain choices that a newcomer might question.
 
 ## Shape
